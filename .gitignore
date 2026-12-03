@@ -1,1 +1,9 @@
-/target
+
+# Rust
+target/
+Cargo.lock
+
+secrets.rs
+
+# Environment
+.env
