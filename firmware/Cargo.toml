@@ -1,0 +1,58 @@
+[package]
+name = "hydro-monitor-firmware"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cyw43 = { version = "0.7.0", features = ["defmt", "firmware-logs"] }
+cyw43-pio = { version = "0.10.0", features = ["defmt"] }
+
+embassy-embedded-hal = { version = "0.6.0", features = ["defmt"] }
+embassy-sync = { version = "0.8.0", features = ["defmt"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-rp = { version = "0.10.0", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp235xa", "binary-info"] }
+embassy-net = { version = "0.9.0", features = ["defmt", "icmp", "tcp", "udp", "raw", "dhcpv4", "medium-ethernet", "dns"] }
+
+embedded-hal-1 = { package = "embedded-hal", version = "1.0" }
+embedded-hal-async = "1.0"
+embedded-hal-bus = { version = "0.1", features = ["async"] }
+embedded-io-async = { version = "0.7.0", features = ["defmt"] }
+embedded-storage = { version = "0.3" }
+
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"    
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+
+#cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
+cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m-rt = "0.7.0"
+
+heapless = "0.9"
+static_cell = "2.1"
+# TLS is not needed for the HTTP test, default-features = false avoids the embedded-tls dependency
+reqwless = { version = "0.14", default-features = false, features = ["defmt"] }
+
+
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "cam_capture"
+path = "src/bin/cam_capture.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "wifi_cam_post"
+path = "src/bin/wifi_cam_post.rs"
+test = false
+bench = false
+
+[profile.release]
+# debug symbols give file and line numbers in the defmt log
+debug = true
+
+[workspace]

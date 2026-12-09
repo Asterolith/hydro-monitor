@@ -8,4 +8,5 @@ runner = "probe-rs run --chip RP235x"
 target = "thumbv8m.main-none-eabihf"
 
 [env]
-DEFMT_LOG = "debug"
+# "debug" makes the cyw43 driver print the Wi-Fi password in the log. Use "info" when sharing logs.
+DEFMT_LOG = "info"
