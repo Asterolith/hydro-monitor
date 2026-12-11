@@ -1,6 +1,6 @@
-//./firmware/src/upload.rs
-// post_image(stack, url, &[u8])
-// HTTP POST of a byte slice (reqwless, plain HTTP)
+//! firmware/src/upload.rs
+//! post_image(stack, url, &[u8])
+//! HTTP POST of a byte slice (reqwless, plain HTTP)
 
 use embassy_net::dns::DnsSocket;
 use embassy_net::tcp::client::{TcpClient, TcpClientState};

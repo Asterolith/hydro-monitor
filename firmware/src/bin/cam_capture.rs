@@ -1,4 +1,4 @@
-//! .firmware/src/bin/cam_capture.rs
+//! firmware/src/bin/cam_capture.rs
 //! Diagnostic: capture frames with the camera driver, no Wi-Fi.
 
 #![no_std]

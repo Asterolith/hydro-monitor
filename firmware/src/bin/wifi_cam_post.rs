@@ -1,4 +1,4 @@
-//! .firware/src/bin/wifi_cam_post.rs
+//! firmware/src/bin/wifi_cam_post.rs
 //! Captures a JPEG with the Arducam Mini 2MP Plus and POSTs it over Wi-Fi to the axum server.
 //!
 //! Modularisation: the camera lives in the library (hydro_monitor_firmware::camera).
@@ -23,7 +23,7 @@ use embassy_rp::peripherals::{DMA_CH0, PIO0};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::{bind_interrupts, dma, i2c, spi};
 use embassy_time::{Instant, Timer};
-use hydro_monitor_firmware::camera::{Camera, Size};
+use hydro_monitor_firmware::camera::{Camera, LightMode, Size};
 use hydro_monitor_firmware::secrets::{SERVER_URL, WIFI_NETWORK, WIFI_PASSWORD};
 use hydro_monitor_firmware::upload;
 // use reqwless::client::HttpClient;
@@ -77,9 +77,10 @@ async fn main(spawner: Spawner) {
             }
         }
     }
+    let _ = camera.set_light_mode(LightMode::Auto);
 
     // ---------------- Wi-Fi ----------------
-    // path is relative to this file: src/bin/ -> project root
+    //_path is relative to this file: src/bin/ -> project root
     let fw = aligned_bytes!("../../cyw43-firmware/43439A0.bin");
     let clm = aligned_bytes!("../../cyw43-firmware/43439A0_clm.bin");
     let nvram = aligned_bytes!("../../cyw43-firmware/nvram_rp2040.bin");
