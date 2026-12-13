@@ -1,8 +1,14 @@
 //! firmware/src/bin/wifi_cam_post.rs
 //! Captures a JPEG with the Arducam Mini 2MP Plus and POSTs it over Wi-Fi to the axum server.
 //!
-//! Modularisation: the camera lives in the library (hydro_monitor_firmware::camera).
-//! Wi-Fi bring-up and the POST move into wifi.rs and upload.rs.
+//! Modularisation: Camera, Wi-Fi, upload and restart handling live in the library, 
+//!this file wires them together.
+//!
+//! Failure policy:
+//!   camera init fails, Wi-Fi fails        -> restart after a short pause
+//!   upload fails or times out (10 s)      -> counted, restart after 10 failures in a row
+//!   capture fails                         -> counted, restart after 5 failures in a row
+//!   the server answers with an error code -> logged, counts as reachable
 //!
 //! Camera wiring: SCK=GP2, MOSI=GP3, MISO=GP4, CS=GP5, SDA=GP8, SCL=GP9, VCC=3V3.
 
@@ -12,21 +18,24 @@
 use defmt::*;
 use embassy_executor::Spawner;
 use embassy_rp::gpio::{Level, Output};
+use embassy_rp::watchdog::Watchdog;
 use embassy_rp::{i2c, spi};
-use embassy_time::{Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use static_cell::{ConstStaticCell};
 use {defmt_rtt as _, panic_probe as _};
-
 use hydro_monitor_firmware::camera::{Camera, LightMode, Size};
+use hydro_monitor_firmware::health::{self, Reason};
 use hydro_monitor_firmware::secrets::{SERVER_URL, WIFI_NETWORK, WIFI_PASSWORD};
 use hydro_monitor_firmware::upload;
 use hydro_monitor_firmware::wifi::{self, Pins};
 
-
 const SPI_HZ: u32 = 1_000_000;
-const IMG_MAX: usize = 65536; // RAM buffer for one image (FIFO length incl. padding must fit)
-const WARMUP_FRAMES: u32 = 3; // first frames after init are captured but not sent
+const IMG_MAX: usize = 65536;   // RAM buffer for one image (FIFO length incl. padding must fit)
+const WARMUP_FRAMES: u32 = 3;   // first frames after init are captured but not sent
 const PERIOD_S: u64 = 30;
+const UPLOAD_TIMEOUT_S: u64 = 10;
+const MAX_UPLOAD_FAILS: u32 = 10;   // in a row, ca. 7 min with the settings above
+const MAX_CAPTURE_FAILS: u32 = 5;   // in a row
 
 static IMG: ConstStaticCell<[u8; IMG_MAX]> = ConstStaticCell::new([0; IMG_MAX]);
 
@@ -35,6 +44,9 @@ static IMG: ConstStaticCell<[u8; IMG_MAX]> = ConstStaticCell::new([0; IMG_MAX]);
 async fn main(spawner: Spawner) {
     info!("Hello World!");
     let p = embassy_rp::init(Default::default());
+
+    let mut watchdog = Watchdog::new(p.WATCHDOG);
+    health::log_last_reset(&mut watchdog);
 
     // ---------------- camera ----------------
     let mut spi_cfg = spi::Config::default();
@@ -48,9 +60,7 @@ async fn main(spawner: Spawner) {
         Ok(failed) => info!("camera ready, {} failed register writes", failed),
         Err(e) => {
             error!("camera init failed: {:?}", e);
-            loop {
-                Timer::after_secs(1).await;
-            }
+            health::restart(&mut watchdog, Reason::CameraInit).await;
         }
     }
     let _ = camera.set_light_mode(LightMode::Home);
@@ -61,7 +71,7 @@ async fn main(spawner: Spawner) {
         Pins { 
             pwr: p.PIN_23, 
             dio: p.PIN_24, 
-            cs: p.PIN_25, 
+            cs:  p.PIN_25, 
             clk: p.PIN_29, 
             pio: p.PIO0, 
             dma: p.DMA_CH0
@@ -72,9 +82,7 @@ async fn main(spawner: Spawner) {
         Ok(n) => n,
         Err(e) => {
             error!("Wi-Fi failed: {:?}, check credentials in src/secrets.rs", e);
-            loop {
-                Timer::after_secs(1).await;
-            }
+            health::restart(&mut watchdog, Reason::WifiJoin).await;
         }
     };
     let stack = net.stack; // 'net.control' stays alive in 'net' until the program ends
@@ -83,14 +91,24 @@ async fn main(spawner: Spawner) {
     // ---------------- capture + upload loop ----------------
     let img = IMG.take();
     let mut n: u32 = 0;
+    let mut capture_fails: u32 = 0;
+    let mut upload_fails: u32 = 0;
+
     loop {
         n += 1;
 
         let t0 = Instant::now();
         let cap = match camera.capture(&mut img[..]).await {
-            Ok(c) => c,
+            Ok(c) => {
+                capture_fails = 0;
+                c
+            }
             Err(e) => {
-                error!("capture {} failed: {:?}", n, e);
+                capture_fails += 1;
+                error!("capture {} failed ({} in a row): {:?}", n, capture_fails, e);
+                if capture_fails >= MAX_CAPTURE_FAILS {
+                    health::restart(&mut watchdog, Reason::CaptureFailures).await;
+                }
                 Timer::after_secs(5).await;
                 continue;
             }
@@ -111,14 +129,33 @@ async fn main(spawner: Spawner) {
 
         //.POST the JPEG up to the end marker, Content-Length comes from the slice length
         let body: &[u8] = &img[..cap.jpeg_len];
-
-
         info!("POST {} ({} bytes)", SERVER_URL, body.len());
         let t1 = Instant::now();
 
-        match upload::post_bytes(stack, SERVER_URL, body).await {
-            Ok(status) => info!("Response status: {} after {} ms", status, t1.elapsed().as_millis()),
-            Err(e) => error!("POST failed: {:?}", e),
+        match with_timeout(
+            Duration::from_secs(UPLOAD_TIMEOUT_S), 
+            upload::post_bytes(stack, SERVER_URL, body),
+        ).await {
+            Ok(Ok(status)) => {
+                //_the server answered, so it's reachable, even if the status code is an error
+                upload_fails = 0;
+                if status >= 400 {
+                    warn!("server answered with status {}", status);
+                } else {
+                    info!("Response status: {} after {} ms", status, t1.elapsed().as_millis());
+                }
+            }
+            Ok(Err(e)) => {
+                upload_fails += 1;
+                error!("upload failed ({} in a row): {:?}", upload_fails, e);
+            }
+            Err(_) => {
+                upload_fails += 1;
+                error!("upload timed out after {} s ({} in a row)", UPLOAD_TIMEOUT_S, upload_fails);
+            }
+        }
+        if upload_fails >= MAX_UPLOAD_FAILS {
+            health::restart(&mut watchdog, Reason::UploadFailures).await;
         }
 
         Timer::after_secs(PERIOD_S).await;

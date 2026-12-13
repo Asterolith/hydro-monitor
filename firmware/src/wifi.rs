@@ -1,6 +1,9 @@
 //! firmware/src/wifi.rs
 //! Wi-Fi driver for the CYW43 chip, using the embassy-cyw43 crate.
-
+//! 
+//! Starts the cyw43 driver and the embassy-net stack, joins the network and waits for DHCP.
+//! Every wait has a time limit, so `connect()` always returns, either with a connection or an error.
+//! `connect()` can only be called once per program, it owns static buffers.
 
 use cyw43::{Control, JoinOptions, aligned_bytes};
 use cyw43_pio::{PioSpi, RM2_CLOCK_DIVIDER};
@@ -11,7 +14,7 @@ use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{DMA_CH0, PIN_23, PIN_24, PIN_25, PIN_29, PIO0};
 use embassy_rp::pio::{InterruptHandler, Pio};
 use embassy_rp::{Peri, bind_interrupts, dma};
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer, with_timeout};
 use static_cell::StaticCell;
 
 
@@ -23,7 +26,8 @@ bind_interrupts!(struct Irqs {
 
 const JOIN_ATTEMPTS: u32 = 5;
 const RETRY_DELAY_SECS: u64 = 5;
-
+const LINK_TIMEOUT_S: u64 = 10;
+const DHCP_TIMEOUT_S: u64 = 30;
 
 //.Pins and peripherals only used by CYW43 on the Pico2W.
 pub struct Pins {
@@ -41,7 +45,6 @@ pub struct Pins {
     pub dma: Peri<'static, DMA_CH0>,
 }
 
-
 //.a running Wi-Fi connection, with a network stack and control interface.
 pub struct Wifi {
     pub stack: Stack<'static>,
@@ -51,8 +54,12 @@ pub struct Wifi {
 
 #[derive(Debug, defmt::Format)]
 pub enum Error {
-    //_Falled joining the network
+    //_Falled joining the network wrong password, network not in range)
     JoinFailed {attempts: u32},
+    //_Joined, but the link didnot come up in time
+    NoLink,
+    //_Joined, but but no DHCP address within the time limit
+    NoAddress,
 }
 
 
@@ -133,10 +140,14 @@ pub async fn connect(spawner: Spawner, pins: Pins, ssid: &str, password: &str) -
     }
 
     defmt::info!("waiting for link...");
-    stack.wait_link_up().await;
+    with_timeout(Duration::from_secs(LINK_TIMEOUT_S), stack.wait_link_up())
+        .await
+        .map_err(|_| Error::NoLink)?;
     defmt::info!("waiting for DHCP...");
-    stack.wait_config_up().await;
+    with_timeout(Duration::from_secs(DHCP_TIMEOUT_S), stack.wait_config_up())
+        .await
+        .map_err(|_| Error::NoAddress)?;
     defmt::info!("Stack is up!");
 
     Ok( Wifi {stack, control })
-}   
+}
