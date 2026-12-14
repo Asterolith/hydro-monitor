@@ -9,3 +9,6 @@ secrets.rs
 
 # Environment
 .env
+
+ov2640_regs.h
+ArduCam.h
